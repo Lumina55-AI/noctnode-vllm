@@ -1,0 +1,24 @@
+{
+  "name": "vLLM",
+  "description": "Serve a language model on an NVIDIA GPU and query its OpenAI-compatible API. Model weights are downloaded separately.",
+  "icon": "vllm",
+  "kind": "gpu",
+  "versions": [
+    {
+      "tag": "0.35.0-py312-cuda13.0-r1",
+      "cuda": "13.0",
+      "min_driver_branch": 580,
+      "compute_capabilities": [
+        "7.5",
+        "8.0",
+        "8.6",
+        "8.9",
+        "9.0",
+        "10.0",
+        "10.3",
+        "12.0",
+        "12.1"
+      ]
+    }
+  ]
+}

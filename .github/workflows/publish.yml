@@ -1,0 +1,66 @@
+name: Publish image
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency: publish
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      IMAGE: ghcr.io/lumina55-ai/noctnode-vllm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Make room for GPU layers
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+      - name: Build and check
+        run: |
+          set -euo pipefail
+          tag=$(jq -er '.versions[0].tag | strings' template.json)
+          [[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ && "${tag,,}" != latest && "${tag,,}" != sha-* ]]
+          ref="$IMAGE:$tag"
+          docker build --pull --platform linux/amd64 --provenance=false -t "$ref" .
+          test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$ref")" = "https://github.com/$GITHUB_REPOSITORY"
+          docker run --rm --network none -i --user 1000:1000 -e HOME=/tmp --entrypoint bash "$ref" -seu <<'CHECK'
+          for tool in bash sudo chpasswd sed base64; do command -v "$tool"; done
+          test -r /etc/skel/.bashrc
+          source /opt/vllm/bin/activate
+          command -v vllm
+          ninja --version
+          python - <<'PY'
+          import torch, vllm
+          from vllm.entrypoints.cli.main import main
+          assert callable(main) and vllm.__version__ == "0.35.0"
+          assert torch.version.cuda == "13.0"
+          PY
+          echo '__global__ void check() {}' > /tmp/check.cu
+          /usr/local/cuda/bin/nvcc -ptx /tmp/check.cu -o /tmp/check.ptx
+          test -s /tmp/check.ptx
+          CHECK
+          echo "REF=$ref" >> "$GITHUB_ENV"
+      - name: Publish an unused version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          package=${IMAGE#ghcr.io/}
+          token=$(curl -fsS -u "$GITHUB_ACTOR:$GH_TOKEN" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:$package:pull,push" | jq -er .token)
+          status=$(curl -sS -o "$RUNNER_TEMP/manifest.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "https://ghcr.io/v2/$package/manifests/${REF##*:}")
+          [[ "$status" == 404 ]] && jq -e '.errors | length > 0 and all(.[]; .code == "MANIFEST_UNKNOWN" or .code == "NAME_UNKNOWN")' "$RUNNER_TEMP/manifest.json" || {
+            echo "::error::Expected an unused version, got HTTP $status for $REF"
+            exit 1
+          }
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$REF"
