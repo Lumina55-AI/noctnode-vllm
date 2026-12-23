@@ -8,7 +8,7 @@
 
 | Environment | Details |
 | --- | --- |
-| Version | `0.35.0-py312-cuda13.0-r2` |
+| Version | `0.35.0-py312-cuda13.0-r3` |
 | Platform | Ubuntu 24.04 · x86-64 · GPU |
 | CUDA / `nvcc` | CUDA 13.0 · NVIDIA R580+ · minimal `nvcc`/`cccl` inside `/opt/vllm` (linked at `/usr/local/cuda`, not a full system CUDA Toolkit) |
 | Serving | vLLM 0.35.0 · PyTorch 2.14.0 · Python 3.12 (`/opt/vllm`) |

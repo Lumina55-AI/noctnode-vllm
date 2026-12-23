@@ -8,7 +8,7 @@
 
 | 环境 | 说明 |
 | --- | --- |
-| 镜像版本 | `0.35.0-py312-cuda13.0-r2` |
+| 镜像版本 | `0.35.0-py312-cuda13.0-r3` |
 | 运行平台 | Ubuntu 24.04 · x86-64 · GPU |
 | CUDA / `nvcc` | CUDA 13.0 · NVIDIA R580+ · 仅在 `/opt/vllm` 内装有精简 `nvcc`/`cccl`（软链至 `/usr/local/cuda`，**非完整系统 CUDA Toolkit**） |
 | 推理服务 | vLLM 0.35.0 · PyTorch 2.14.0 · Python 3.12（`/opt/vllm`） |

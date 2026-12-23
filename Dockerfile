@@ -1,4 +1,4 @@
-FROM ghcr.io/lumina55-ai/noctnode-python:3.12-ubuntu24.04-r3
+FROM ghcr.io/lumina55-ai/noctnode-python:3.12-ubuntu24.04-r4
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
