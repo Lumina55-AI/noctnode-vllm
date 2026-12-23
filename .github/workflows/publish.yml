@@ -1,6 +1,12 @@
 name: Publish image
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag from template.json to publish (blank publishes all unpublished entries in builds.json or versions[0])"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -9,12 +15,95 @@ permissions:
 concurrency: publish
 
 jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      targets: ${{ steps.select.outputs.targets }}
+    env:
+      IMAGE: ghcr.io/lumina55-ai/noctnode-vllm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Resolve unpublished targets
+        id: select
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          package=${IMAGE#ghcr.io/}
+          token=$(curl -fsS -u "$GITHUB_ACTOR:$GH_TOKEN" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:$package:pull,push" | jq -er .token)
+
+          if [[ -f builds.json ]]; then
+            candidates=$(jq -c '.' builds.json)
+          else
+            first_tag=$(jq -er '.versions[0].tag | strings' template.json)
+            candidates=$(jq -cn --arg tag "$first_tag" '[{"tag":$tag,"dockerfile":"Dockerfile","context":"."}]')
+          fi
+
+          selected='[]'
+          while IFS= read -r entry; do
+            tag=$(jq -er '.tag | strings' <<<"$entry")
+            dockerfile=$(jq -er '(.dockerfile // "Dockerfile") | strings' <<<"$entry")
+            context=$(jq -er '(.context // ".") | strings' <<<"$entry")
+            [[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ && "${tag,,}" != latest && "${tag,,}" != sha-* ]]
+            jq -e --arg tag "$tag" '.versions | any(.tag == $tag)' template.json >/dev/null || {
+              echo "::error::Tag $tag is not declared in template.json"
+              exit 1
+            }
+            test -f "$dockerfile" || {
+              echo "::error::Dockerfile not found: $dockerfile"
+              exit 1
+            }
+            if [[ -n "$INPUT_TAG" && "$tag" != "$INPUT_TAG" ]]; then
+              continue
+            fi
+
+            status=$(curl -sS -o "$RUNNER_TEMP/manifest.json" -w '%{http_code}' \
+              -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+              "https://ghcr.io/v2/$package/manifests/$tag")
+
+            if [[ "$status" == 404 ]] && jq -e '.errors | length > 0 and all(.[]; .code == "MANIFEST_UNKNOWN" or .code == "NAME_UNKNOWN")' "$RUNNER_TEMP/manifest.json" >/dev/null; then
+              normalized=$(jq -cn --arg tag "$tag" --arg dockerfile "$dockerfile" --arg context "$context" '{"tag":$tag,"dockerfile":$dockerfile,"context":$context}')
+              selected=$(jq -cn --argjson acc "$selected" --argjson item "$normalized" '$acc + [$item]')
+            elif [[ "$status" == 200 ]]; then
+              if [[ -n "$INPUT_TAG" ]]; then
+                echo "::error::Tag $IMAGE:$tag is already published; never overwrite an existing tag"
+                exit 1
+              fi
+              echo "Skipping already published tag: $IMAGE:$tag"
+            else
+              echo "::error::Unexpected HTTP $status checking $IMAGE:$tag"
+              cat "$RUNNER_TEMP/manifest.json" >&2
+              exit 1
+            fi
+          done < <(jq -c '.[]' <<<"$candidates")
+
+          if [[ "$(jq 'length' <<<"$selected")" -eq 0 ]]; then
+            echo "::error::No unpublished build targets matched (input tag: '${INPUT_TAG:-<all>}')"
+            exit 1
+          fi
+          echo "targets=$selected" >> "$GITHUB_OUTPUT"
+
   publish:
+    needs: plan
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.targets) }}
     env:
       IMAGE: ghcr.io/lumina55-ai/noctnode-vllm
+      TAG: ${{ matrix.target.tag }}
+      DOCKERFILE: ${{ matrix.target.dockerfile }}
+      CONTEXT: ${{ matrix.target.context }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -24,14 +113,16 @@ jobs:
       - name: Build and check
         run: |
           set -euo pipefail
-          tag=$(jq -er '.versions[0].tag | strings' template.json)
-          [[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ && "${tag,,}" != latest && "${tag,,}" != sha-* ]]
-          ref="$IMAGE:$tag"
-          docker build --pull --platform linux/amd64 --provenance=false -t "$ref" .
+          ref="$IMAGE:$TAG"
+          docker build --pull --platform linux/amd64 --provenance=false -f "$DOCKERFILE" -t "$ref" "$CONTEXT"
+          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$ref")" = "linux/amd64"
           test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$ref")" = "https://github.com/$GITHUB_REPOSITORY"
-          docker run --rm --network none -i --user 1000:1000 -e HOME=/tmp --entrypoint bash "$ref" -seu <<'CHECK'
-          for tool in bash sudo chpasswd sed base64; do command -v "$tool"; done
+          docker run --rm --network none -i --user 1000:1000 -e HOME=/tmp -e TAG="$TAG" --entrypoint bash "$ref" -seu <<'CHECK'
+          for tool in bash sudo chpasswd sed base64 git curl wget ssh vim nano tmux less jq htop file unzip ps ip dig; do
+            command -v "$tool" >/dev/null
+          done
           test -r /etc/skel/.bashrc
+          test -f /usr/lib/python3.12/EXTERNALLY-MANAGED
           source /opt/vllm/bin/activate
           command -v vllm
           ninja --version
